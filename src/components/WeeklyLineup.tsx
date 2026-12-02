@@ -7,21 +7,17 @@ import {
   Zap,
   AlertCircle,
   Plus,
-  Minus,
   X,
   Trash2,
   HardDrive,
-  SlidersHorizontal,
   Calendar,
 } from 'lucide-react';
 import {
   Player,
   Position,
   LineupSlot,
-  ScoringFormat,
   SCORING_LABELS,
   RosterSettings,
-  DEFAULT_ROSTER_SETTINGS,
   buildLineupSlots,
   isPositionEligibleForSlot,
   isPlayerUnavailableForWeek,
@@ -88,7 +84,6 @@ export default function WeeklyLineup({
 }: WeeklyLineupProps) {
   const [addPlayerSearchQuery, setAddPlayerSearchQuery] = useState('');
   const [rosterFilterQuery, setRosterFilterQuery] = useState('');
-  const [showSettingsPanel, setShowSettingsPanel] = useState(false);
 
   const currentWeek = rosterSettings.currentWeek;
 
@@ -172,45 +167,6 @@ export default function WeeklyLineup({
     setBench(solved.bench);
   };
 
-  const adjustSetting = (
-    key: Exclude<keyof RosterSettings, 'scoringFormat'>,
-    delta: number,
-    min: number,
-    max: number
-  ) => {
-    const nextVal = Math.max(min, Math.min(max, rosterSettings[key] + delta));
-    onUpdateRosterSettings({
-      ...rosterSettings,
-      [key]: nextVal,
-    });
-  };
-
-  const handleScoringFormatChange = (format: ScoringFormat) => {
-    onUpdateRosterSettings({
-      ...rosterSettings,
-      scoringFormat: format,
-    });
-  };
-
-  const settingControls: {
-    key: Exclude<keyof RosterSettings, 'scoringFormat' | 'currentWeek'>;
-    label: string;
-    sub: string;
-    min: number;
-    max: number;
-  }[] = [
-    { key: 'numTeams', label: 'League Teams', sub: '4–20 Teams', min: 4, max: 20 },
-    { key: 'qb', label: 'QB Slots', sub: 'Quarterback', min: 0, max: 3 },
-    { key: 'rb', label: 'RB Slots', sub: 'Running Back', min: 0, max: 4 },
-    { key: 'wr', label: 'WR Slots', sub: 'Wide Receiver', min: 0, max: 5 },
-    { key: 'te', label: 'TE Slots', sub: 'Tight End', min: 0, max: 3 },
-    { key: 'flex', label: 'FLEX Slots', sub: 'RB / WR / TE', min: 0, max: 4 },
-    { key: 'superflex', label: 'Superflex', sub: 'QB / RB / WR / TE', min: 0, max: 2 },
-    { key: 'k', label: 'Kicker (K)', sub: 'Placekicker', min: 0, max: 2 },
-    { key: 'dst', label: 'Team D/ST', sub: 'Defense', min: 0, max: 2 },
-    { key: 'bench', label: 'Bench Spots', sub: 'Reserve Slots', min: 0, max: 15 },
-  ];
-
   return (
     <div className="max-w-6xl mx-auto space-y-6">
       {/* Header */}
@@ -267,18 +223,6 @@ export default function WeeklyLineup({
             </div>
           </div>
 
-          <button
-            onClick={() => setShowSettingsPanel((prev) => !prev)}
-            className={`flex items-center gap-2 px-4 py-3 rounded-xl text-xs font-bold border transition ${
-              showSettingsPanel
-                ? 'bg-blue-600 text-white border-blue-500'
-                : 'bg-[#0b101e] hover:bg-slate-800 text-slate-200 border-slate-700'
-            }`}
-          >
-            <SlidersHorizontal className="w-4 h-4" />
-            League Settings
-          </button>
-
           {currentUserTeamPlayers.length > 0 && (
             <button
               onClick={onClearRoster}
@@ -299,148 +243,6 @@ export default function WeeklyLineup({
           </button>
         </div>
       </div>
-
-      {/* Collapsible League, Scoring & Roster Settings Configuration Panel */}
-      {showSettingsPanel && (
-        <div className="p-5 rounded-2xl bg-[#0b101e] border border-blue-500/40 space-y-5">
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-4">
-            <div>
-              <h3 className="text-sm font-bold text-white flex items-center gap-2">
-                <SlidersHorizontal className="w-4 h-4 text-blue-400" />
-                Customize Scoring Format, League Size &amp; Starting Slots
-              </h3>
-              <p className="text-xs text-slate-400 mt-0.5">
-                Adjusting scoring or slots dynamically updates Draft Assistance, Weekly Lineup, and Trade Analyzer.
-              </p>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                onClick={() =>
-                  onUpdateRosterSettings({
-                    ...DEFAULT_ROSTER_SETTINGS,
-                    scoringFormat: rosterSettings.scoringFormat,
-                    currentWeek: rosterSettings.currentWeek,
-                  })
-                }
-                className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 font-medium transition"
-              >
-                Standard (1 FLEX)
-              </button>
-              <button
-                onClick={() =>
-                  onUpdateRosterSettings({
-                    ...DEFAULT_ROSTER_SETTINGS,
-                    scoringFormat: rosterSettings.scoringFormat,
-                    currentWeek: rosterSettings.currentWeek,
-                    flex: 2,
-                  })
-                }
-                className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 font-medium transition"
-              >
-                Double FLEX (2 FLEX)
-              </button>
-              <button
-                onClick={() =>
-                  onUpdateRosterSettings({
-                    ...DEFAULT_ROSTER_SETTINGS,
-                    scoringFormat: rosterSettings.scoringFormat,
-                    currentWeek: rosterSettings.currentWeek,
-                    wr: 3,
-                    flex: 2,
-                  })
-                }
-                className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 font-medium transition"
-              >
-                Deep (3 WR + 2 FLEX)
-              </button>
-              <button
-                onClick={() =>
-                  onUpdateRosterSettings({
-                    ...DEFAULT_ROSTER_SETTINGS,
-                    scoringFormat: rosterSettings.scoringFormat,
-                    currentWeek: rosterSettings.currentWeek,
-                    superflex: 1,
-                  })
-                }
-                className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 font-medium transition"
-              >
-                Superflex (2 QB Eligible)
-              </button>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-4 p-3.5 rounded-xl bg-[#070b14] border border-slate-800">
-            <div>
-              <div className="text-xs font-bold uppercase tracking-wider text-emerald-400">
-                Reception Scoring Format
-              </div>
-              <div className="text-xs text-slate-400 mt-0.5">
-                Automatically scales RB, WR, and TE weekly and season projections across the entire app.
-              </div>
-            </div>
-
-            <div className="inline-flex rounded-xl bg-[#0b101e] border border-slate-800 p-1 gap-1">
-              {(['STANDARD', 'HALF_PPR', 'PPR'] as ScoringFormat[]).map((fmt) => {
-                const isSelected = rosterSettings.scoringFormat === fmt;
-                const buttonLabel =
-                  fmt === 'STANDARD'
-                    ? 'Standard (Non-PPR)'
-                    : fmt === 'HALF_PPR'
-                    ? 'Half-PPR (0.5)'
-                    : 'Full PPR (1.0)';
-                return (
-                  <button
-                    key={fmt}
-                    onClick={() => handleScoringFormatChange(fmt)}
-                    className={`px-3.5 py-2 rounded-lg text-xs font-bold transition ${
-                      isSelected
-                        ? 'bg-emerald-500 text-slate-950 shadow'
-                        : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
-                    }`}
-                  >
-                    {buttonLabel}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-3">
-            {settingControls.map((ctrl) => (
-              <div
-                key={ctrl.key}
-                className="p-3 rounded-xl bg-[#070b14] border border-slate-800 flex flex-col justify-between gap-2"
-              >
-                <div>
-                  <div className="text-xs font-bold text-white">{ctrl.label}</div>
-                  <div className="text-[10px] text-slate-500">{ctrl.sub}</div>
-                </div>
-
-                <div className="flex items-center justify-between pt-1">
-                  <button
-                    onClick={() => adjustSetting(ctrl.key, -1, ctrl.min, ctrl.max)}
-                    disabled={rosterSettings[ctrl.key] <= ctrl.min}
-                    className="w-7 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-30 flex items-center justify-center text-slate-200 transition"
-                  >
-                    <Minus className="w-3.5 h-3.5" />
-                  </button>
-                  <span className="font-mono font-bold text-base text-emerald-400">
-                    {rosterSettings[ctrl.key]}
-                  </span>
-                  <button
-                    onClick={() => adjustSetting(ctrl.key, 1, ctrl.min, ctrl.max)}
-                    disabled={rosterSettings[ctrl.key] >= ctrl.max}
-                    className="w-7 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-30 flex items-center justify-center text-slate-200 transition"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
 
       {/* Search & Add Players Bar */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4 p-5 rounded-2xl bg-[#0b101e] border border-slate-800">

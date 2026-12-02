@@ -110,25 +110,22 @@ All automated tests are located in `src/__tests__/` and configured via `vitest.c
 
 ## Project Structure
 
-```text
 FantasyFootballAnalyzerProject/
 ├── src/
 │   ├── app/
-│   │   ├── api/espn/route.ts       # Next.js API route for fetching & normalizing ESPN data
-│   │   └── page.tsx                # Main FFAAnalyzerApp shell & tab state management
+│   │   ├── api/espn/route.ts         # Next.js API route for fetching & normalizing ESPN data
+│   │   └── page.tsx                  # Main FFAAnalyzerApp shell, cross-tab state, & localStorage sync
 │   ├── components/
-│   │   ├── DraftAssistant.tsx      # Draft board & VORP recommendations UI
-│   │   ├── WeeklyLineup.tsx        # Lineup search, roster slots, & optimizer UI
-│   │   ├── TradeAnalyzer.tsx       # Multi-player trade builder & grader UI
-│   │   └── Sidebar.tsx             # Navigation, API sync trigger, & status indicator
+│   │   ├── LeagueSettingsPanel.tsx   # Global league size, scoring format, & roster slot controls
+│   │   ├── DraftAssistant.tsx        # Draft board, roster limit checks, & VORP recommendations UI
+│   │   ├── WeeklyLineup.tsx          # Lineup search, roster slots, & optimizer UI
+│   │   ├── TradeAnalyzer.tsx         # Multi-player trade builder & grader UI
+│   │   └── Sidebar.tsx               # Navigation, API sync trigger, & status indicator
 │   ├── lib/
-│   │   ├── optimalDraft.ts         # Draft VORP & positional need engine
-│   │   ├── optimalLineup.ts        # Start/sit evaluator & best-roster solver
-│   │   ├── tradeGrader.ts          # Trade differential & roster-fit analyzer
-│   │   ├── espnClient.ts           # Client API fetcher & offline fallback handler
-│   │   ├── cacheStore.ts           # In-memory response cache
-│   │   └── models.ts               # TypeScript interfaces, scoring scaling, & availability helpers
-│   └── __tests__/                  # Vitest unit & component test suites + setup.ts
-├── vitest.config.mts               # Vitest & jsdom test runner configuration
-└── package.json                    # Scripts and dependencies
-```
+│   │   ├── analysisEngine.ts         # Core VORP draft, lineup solver, & trade grading algorithms
+│   │   ├── espnClient.ts             # Client API fetcher & offline fallback handler
+│   │   ├── cacheStore.ts             # In-memory response cache & fallback player data
+│   │   └── models.ts                 # TypeScript interfaces, scoring scaling, & availability helpers
+│   └── __tests__/                    # Vitest unit & component test suites + setup.ts
+├── vitest.config.mts                 # Vitest & jsdom test runner configuration
+└── package.json                      # Scripts and dependencies

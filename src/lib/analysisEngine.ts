@@ -33,6 +33,7 @@ const BASE_PPR_REPLACEMENT: Record<Position, number> = {
 /**
  * 1. OptimalDraft()
  */
+// Ranks undrafted payers by VORP and team needs to recommend the top 2 draft picks
 export function OptimalDraft(
   availablePool: Player[],
   draftedByUser: Player[],
@@ -63,7 +64,10 @@ export function OptimalDraft(
     (pos) => counts[pos] < targetCounts[pos]
   );
 
+  const coreNeedsRemaining = missingNeeds.length > 0 || draftedByUser.length < 10;
+
   const scored = undrafted.map((player) => {
+    const isSpecialist = player.position === 'K' || player.position === 'D/ST';
     const rawBase = BASE_PPR_REPLACEMENT[player.position] ?? 180;
     const baseline = Number((rawBase * (formatMults[player.position] ?? 1.0)).toFixed(1));
     const vorp = Number((player.seasonProjPts - baseline).toFixed(1));
@@ -87,10 +91,29 @@ export function OptimalDraft(
         ? -15
         : 0;
 
-    const compositeScore = vorp + nextBestDiff * 0.5 + needBonus + superflexBonus + injuryPenalty;
+    // Never recommend K or D/ST ahead of core skill positions (QB/RB/WR/TE)
+    const specialistPenalty = isSpecialist && coreNeedsRemaining ? -120 : 0;
+
+    // Incorporate consensus ADP value for skill positions
+    const adpVal = typeof player.adp === 'number' && player.adp > 0 ? player.adp : 999;
+    const adpBonus =
+      !isSpecialist && adpVal <= 60 ? Number(((60 - adpVal) * 0.45).toFixed(1)) : 0;
+
+    const scarcityComponent = isSpecialist ? 0 : nextBestDiff * 0.35;
+
+    const compositeScore =
+      vorp +
+      scarcityComponent +
+      needBonus +
+      superflexBonus +
+      adpBonus +
+      injuryPenalty +
+      specialistPenalty;
 
     let headline = `Highest VORP Available • +${Math.max(0, nextBestDiff).toFixed(1)} vs next ${player.position}`;
-    if (player.position === 'RB' && counts.RB >= 1) {
+    if (!isSpecialist && adpVal <= 12) {
+      headline = `Round 1 Consensus Pick (ADP ${player.adp}) • +${Math.max(0, vorp).toFixed(1)} VORP`;
+    } else if (player.position === 'RB' && counts.RB >= 1) {
       headline = 'Secures RB/FLEX Depth • High Weekly Floor';
     } else if (player.tier === 1) {
       headline = `Elite Tier 1 ${player.position} • +${vorp} VORP`;
@@ -253,6 +276,7 @@ export function solveBestRoster(
 
 /**
  * 3. TradeGrader()
+ * Grades trades using weekly point differential and post-trade starting lineup impact.
  */
 export function TradeGrader(
   trade: Player_Trade,

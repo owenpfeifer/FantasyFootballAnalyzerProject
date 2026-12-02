@@ -1,13 +1,15 @@
 // src/app/page.tsx
 'use client';
 
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   Player,
+  Position,
   LineupAssignment,
   RosterSettings,
   DEFAULT_ROSTER_SETTINGS,
   buildLineupSlots,
+  isPositionEligibleForSlot,
   scalePlayerForScoring,
 } from '@/lib/models';
 import { INITIAL_PLAYER_POOL } from '@/lib/cacheStore';
@@ -17,11 +19,14 @@ import Sidebar, { ActiveTab } from '@/components/Sidebar';
 import DraftAssistant from '@/components/DraftAssistant';
 import WeeklyLineup from '@/components/WeeklyLineup';
 import TradeAnalyzer from '@/components/TradeAnalyzer';
+import LeagueSettingsPanel from '@/components/LeagueSettingsPanel';
 
 const STORAGE_KEYS = {
   STARTERS: 'ffa_lineup_starters_v1',
   BENCH: 'ffa_lineup_bench_v1',
   DRAFT_SLOT: 'ffa_draft_slot_v1',
+  DRAFTED_IDS: 'ffa_drafted_ids_v1',
+  USER_DRAFT_PICKS: 'ffa_user_draft_picks_v1',
   ROSTER_SETTINGS: 'ffa_roster_settings_v1',
   REFRESH_HISTORY: 'ffa_refresh_timestamps_v1',
 };
@@ -38,11 +43,19 @@ export default function FFAAnalyzerApp() {
   const [isLoadingApi, setIsLoadingApi] = useState<boolean>(true);
 
   const [rosterSettings, setRosterSettings] = useState<RosterSettings>(DEFAULT_ROSTER_SETTINGS);
+  const scoringFormatRef = useRef(rosterSettings.scoringFormat);
+  scoringFormatRef.current = rosterSettings.scoringFormat;
+
   const [draftPickSlot, setDraftPickSlot] = useState<number>(1);
+  const [draftedIds, setDraftedIds] = useState<Set<string>>(new Set());
+  const [userDraftPicks, setUserDraftPicks] = useState<Player[]>([]);
+  const [draftLimitNotice, setDraftLimitNotice] = useState<string | null>(null);
+
   const [starters, setStarters] = useState<{ slot: LineupAssignment['slot']; player: Player }[]>([]);
   const [bench, setBench] = useState<Player[]>([]);
   const [isHydrated, setIsHydrated] = useState<boolean>(false);
 
+  // [DEMO-6] Loads ESPN player data and syncs updated projections and statuses onto saved rosters.
   const loadEspnData = useCallback(async (forceRefresh = false) => {
     setIsLoadingApi(true);
     const { players, source, currentWeek } = await fetchEspnPlayers(2026, forceRefresh);
@@ -50,43 +63,51 @@ export default function FFAAnalyzerApp() {
     setApiSource(`${source} (${players.length})`);
     setIsLoadingApi(false);
 
-    // Sync corrected byeWeek, team, opponent, and injuryStatus onto saved starters & bench
     const playerById = new Map<string, Player>(players.map((p) => [p.id, p]));
     const playerByName = new Map<string, Player>(
       players.map((p) => [p.name.toLowerCase(), p])
     );
+    const activeScoringFormat = scoringFormatRef.current;
 
     setStarters((prev) =>
       prev.map((s) => {
-        const fresh =
+        const rawFresh =
           playerById.get(s.player.id) || playerByName.get(s.player.name.toLowerCase());
-        return fresh
-          ? {
-              ...s,
-              player: {
-                ...s.player,
-                team: fresh.team,
-                injuryStatus: fresh.injuryStatus,
-                byeWeek: fresh.byeWeek,
-                opponent: fresh.opponent,
-              },
-            }
-          : s;
+        if (!rawFresh) return s;
+        const fresh = scalePlayerForScoring(rawFresh, activeScoringFormat);
+        return {
+          ...s,
+          player: {
+            ...s.player,
+            ...fresh,
+          },
+        };
       })
     );
 
     setBench((prev) =>
       prev.map((p) => {
-        const fresh = playerById.get(p.id) || playerByName.get(p.name.toLowerCase());
-        return fresh
-          ? {
-              ...p,
-              team: fresh.team,
-              injuryStatus: fresh.injuryStatus,
-              byeWeek: fresh.byeWeek,
-              opponent: fresh.opponent,
-            }
-          : p;
+        const rawFresh =
+          playerById.get(p.id) || playerByName.get(p.name.toLowerCase());
+        if (!rawFresh) return p;
+        const fresh = scalePlayerForScoring(rawFresh, activeScoringFormat);
+        return {
+          ...p,
+          ...fresh,
+        };
+      })
+    );
+
+    setUserDraftPicks((prev) =>
+      prev.map((p) => {
+        const rawFresh =
+          playerById.get(p.id) || playerByName.get(p.name.toLowerCase());
+        if (!rawFresh) return p;
+        const fresh = scalePlayerForScoring(rawFresh, activeScoringFormat);
+        return {
+          ...p,
+          ...fresh,
+        };
       })
     );
 
@@ -95,7 +116,7 @@ export default function FFAAnalyzerApp() {
     }
   }, []);
 
-  // Silent background rate-limiter for live ESPN refreshes
+  // [DEMO-7] Enforces a 60-second cooldown and 3-per-hour limit on live ESPN refreshes.
   const handleSilentRefreshEspn = useCallback(() => {
     const now = Date.now();
     let allowLivePull = true;
@@ -136,6 +157,8 @@ export default function FFAAnalyzerApp() {
       const savedStarters = window.localStorage.getItem(STORAGE_KEYS.STARTERS);
       const savedBench = window.localStorage.getItem(STORAGE_KEYS.BENCH);
       const savedDraftSlot = window.localStorage.getItem(STORAGE_KEYS.DRAFT_SLOT);
+      const savedDraftedIds = window.localStorage.getItem(STORAGE_KEYS.DRAFTED_IDS);
+      const savedUserPicks = window.localStorage.getItem(STORAGE_KEYS.USER_DRAFT_PICKS);
       const savedSettings = window.localStorage.getItem(STORAGE_KEYS.ROSTER_SETTINGS);
 
       let activeFormat = DEFAULT_ROSTER_SETTINGS.scoringFormat;
@@ -166,6 +189,18 @@ export default function FFAAnalyzerApp() {
         const slotNum = Number(savedDraftSlot);
         if (slotNum >= 1 && slotNum <= 20) setDraftPickSlot(slotNum);
       }
+      if (savedDraftedIds) {
+        const parsedIds = JSON.parse(savedDraftedIds);
+        if (Array.isArray(parsedIds)) {
+          setDraftedIds(new Set(parsedIds));
+        }
+      }
+      if (savedUserPicks) {
+        const parsedPicks = JSON.parse(savedUserPicks);
+        if (Array.isArray(parsedPicks)) {
+          setUserDraftPicks(parsedPicks.map((p) => scalePlayerForScoring(p, activeFormat)));
+        }
+      }
     } catch (err) {
       console.error('Failed to load state from localStorage:', err);
     } finally {
@@ -179,19 +214,23 @@ export default function FFAAnalyzerApp() {
       window.localStorage.setItem(STORAGE_KEYS.STARTERS, JSON.stringify(starters));
       window.localStorage.setItem(STORAGE_KEYS.BENCH, JSON.stringify(bench));
       window.localStorage.setItem(STORAGE_KEYS.DRAFT_SLOT, String(draftPickSlot));
+      window.localStorage.setItem(STORAGE_KEYS.DRAFTED_IDS, JSON.stringify(Array.from(draftedIds)));
+      window.localStorage.setItem(STORAGE_KEYS.USER_DRAFT_PICKS, JSON.stringify(userDraftPicks));
       window.localStorage.setItem(STORAGE_KEYS.ROSTER_SETTINGS, JSON.stringify(rosterSettings));
     } catch (err) {
       console.error('Failed to save state to localStorage:', err);
     }
-  }, [starters, bench, draftPickSlot, rosterSettings, isHydrated]);
+  }, [starters, bench, draftPickSlot, draftedIds, userDraftPicks, rosterSettings, isHydrated]);
 
   const currentUserTeamPlayers = useMemo(() => {
     return [...starters.map((s) => s.player), ...bench];
   }, [starters, bench]);
 
+  // [DEMO-8] Updates scoring format and roster slots across all tabs and rescales saved players.
   const handleUpdateRosterSettings = (nextSettings: RosterSettings) => {
     const formatChanged = nextSettings.scoringFormat !== rosterSettings.scoringFormat;
     setRosterSettings(nextSettings);
+    setDraftLimitNotice(null);
 
     if (draftPickSlot > nextSettings.numTeams) {
       setDraftPickSlot(nextSettings.numTeams);
@@ -220,11 +259,96 @@ export default function FFAAnalyzerApp() {
         : prev;
       return [...scaledBench, ...displacedToBench];
     });
+
+    if (formatChanged) {
+      setUserDraftPicks((prev) =>
+        prev.map((p) => scalePlayerForScoring(p, nextSettings.scoringFormat))
+      );
+    }
+  };
+
+  // [DEMO-10] Adds drafted user picks to open starter or bench slots while enforcing roster limits.
+  const handleDraftPlayer = (player: Player, byUser: boolean) => {
+    // Tracking picks made by other teams is always allowed
+    if (!byUser) {
+      setDraftedIds((prev) => new Set(prev).add(player.id));
+      return;
+    }
+
+    const activeSlots = buildLineupSlots(rosterSettings);
+    const totalRosterLimit = activeSlots.length + rosterSettings.bench;
+
+    if (currentUserTeamPlayers.length >= totalRosterLimit) {
+      setDraftLimitNotice(
+        `Roster limit reached (${currentUserTeamPlayers.length}/${totalRosterLimit} players). Clear your roster or reset the draft to add more.`
+      );
+      return;
+    }
+
+    const scaledPlayer = scalePlayerForScoring(player, rosterSettings.scoringFormat);
+
+    const alreadyOnTeam =
+      starters.some((s) => s.player.id === scaledPlayer.id) ||
+      bench.some((p) => p.id === scaledPlayer.id);
+    if (alreadyOnTeam) return;
+
+    const filledSlots = new Set(starters.map((s) => s.slot));
+
+    const dedicatedSlot = activeSlots.find(
+      (slot) =>
+        !filledSlots.has(slot) &&
+        !slot.startsWith('FLEX') &&
+        !slot.startsWith('SFLX') &&
+        isPositionEligibleForSlot(scaledPlayer.position, slot)
+    );
+
+    const targetSlot =
+      dedicatedSlot ||
+      activeSlots.find(
+        (slot) =>
+          !filledSlots.has(slot) &&
+          isPositionEligibleForSlot(scaledPlayer.position, slot)
+      );
+
+    // Block adding extra bench-only positions once all bench spots are full so required starter slots stay open
+    if (!targetSlot && bench.length >= rosterSettings.bench) {
+      const openStarterNames = activeSlots.filter((slot) => !filledSlots.has(slot));
+      setDraftLimitNotice(
+        `All ${scaledPlayer.position}-eligible starting slots and bench spots (${bench.length}/${rosterSettings.bench}) are full. Fill your remaining starting slots (${openStarterNames.join(', ')}) first.`
+      );
+      return;
+    }
+
+    setDraftLimitNotice(null);
+    setDraftedIds((prev) => new Set(prev).add(scaledPlayer.id));
+    setUserDraftPicks((prev) =>
+      prev.some((p) => p.id === scaledPlayer.id) ? prev : [...prev, scaledPlayer]
+    );
+
+    if (targetSlot) {
+      setStarters((prev) => [...prev, { slot: targetSlot, player: scaledPlayer }]);
+    } else {
+      setBench((prev) => [...prev, scaledPlayer]);
+    }
+  };
+
+  // [DEMO-11] Resets the draft board and draft class.
+  const handleResetDraft = () => {
+    setDraftedIds(new Set());
+    setUserDraftPicks([]);
+    setDraftLimitNotice(null);
+    try {
+      window.localStorage.removeItem(STORAGE_KEYS.DRAFTED_IDS);
+      window.localStorage.removeItem(STORAGE_KEYS.USER_DRAFT_PICKS);
+    } catch {
+      // Ignore storage errors
+    }
   };
 
   const handleClearRoster = () => {
     setStarters([]);
     setBench([]);
+    setDraftLimitNotice(null);
     try {
       window.localStorage.removeItem(STORAGE_KEYS.STARTERS);
       window.localStorage.removeItem(STORAGE_KEYS.BENCH);
@@ -233,6 +357,7 @@ export default function FFAAnalyzerApp() {
     }
   };
 
+  // [DEMO-9] Swaps traded players on the user's roster and auto-optimizes the new lineup.
   const handleApplyTradeToRoster = (sendPlayers: Player[], receivePlayers: Player[]) => {
     const sendIds = new Set(sendPlayers.map((p) => p.id));
     const remainingRoster = currentUserTeamPlayers.filter((p) => !sendIds.has(p.id));
@@ -255,12 +380,24 @@ export default function FFAAnalyzerApp() {
       />
 
       <main className="flex-1 p-8 overflow-y-auto">
+        <LeagueSettingsPanel
+          rosterSettings={rosterSettings}
+          onUpdateRosterSettings={handleUpdateRosterSettings}
+        />
+
         {activeTab === 'draft' && (
           <DraftAssistant
             allEspnPlayers={allEspnPlayers}
             draftPickSlot={draftPickSlot}
             setDraftPickSlot={setDraftPickSlot}
             rosterSettings={rosterSettings}
+            draftedIds={draftedIds}
+            userDraftPicks={userDraftPicks}
+            starters={starters}
+            bench={bench}
+            draftLimitNotice={draftLimitNotice}
+            onDraftPlayer={handleDraftPlayer}
+            onResetDraft={handleResetDraft}
           />
         )}
 

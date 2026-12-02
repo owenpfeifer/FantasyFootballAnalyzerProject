@@ -6,7 +6,7 @@ import { Player, Position, InjuryStatus } from '@/lib/models';
 import { INITIAL_PLAYER_POOL, INITIAL_USER_ROSTER, TRADE_DEMO_PLAYERS } from '@/lib/cacheStore';
 
 const CACHE_DIR = path.join(process.cwd(), '.next', 'cache');
-const CACHE_FILE = path.join(CACHE_DIR, 'espn-players-cache-v3.json');
+const CACHE_FILE = path.join(CACHE_DIR, 'espn-players-cache-v5.json');
 const CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour standard cache TTL
 const MIN_REFRESH_COOLDOWN_MS = 60 * 1000; // 60s minimum interval between live ESPN pulls
 
@@ -46,6 +46,7 @@ function mapEspnInjuryStatus(rawStatus?: string, injuredFlag?: boolean): InjuryS
   return injuredFlag ? 'QUESTIONABLE' : 'ACTIVE';
 }
 
+// Fetches live NFL schedules, bye weeks, and player projections from ESPN with disk caching.
 export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
   const season = searchParams.get('season') || '2026';
@@ -64,7 +65,7 @@ export async function GET(request: Request) {
     ) {
       return NextResponse.json({
         source: 'Local Disk Cache (ESPN)',
-        currentWeek: parsed.currentWeek || 10,
+        currentWeek: parsed.currentWeek || 13,
         count: parsed.players.length,
         players: parsed.players,
       });
@@ -75,7 +76,7 @@ export async function GET(request: Request) {
 
   try {
     // 2. Fetch live NFL Scoreboard to get the active NFL week and live matchups
-    let currentWeek = 10;
+    let currentWeek = 13;
     const scoreboardMatchups: Record<string, string> = {};
     const playingTeamsThisWeek = new Set<string>();
 
@@ -155,20 +156,22 @@ export async function GET(request: Request) {
       // Fallback handled below
     }
 
-    // 4. Request ALL active NFL players (limit: 2000) from ESPN Fantasy v3 API
+    // 4. Request active NFL players + exact currentWeek projections from ESPN Fantasy v3 API
     const filter = {
       players: {
         filterSlotIds: { value: [0, 2, 4, 6, 16, 17] },
-        limit: 2000,
+        filterStatsForCurrentSeasonScoringPeriodId: { value: [currentWeek] },
+        limit: 1500,
         sortPercOwned: { sortPriority: 1, sortAsc: false },
       },
     };
 
-    const url = `https://lm-api-reads.fantasy.espn.com/apis/v3/games/ffl/seasons/${season}/segments/0/leaguedefaults/3?view=kona_player_info`;
+    const url = `https://lm-api-reads.fantasy.espn.com/apis/v3/games/ffl/seasons/${season}/segments/0/leaguedefaults/3?scoringPeriodId=${currentWeek}&view=kona_player_info`;
 
     const response = await fetch(url, {
       headers: {
         Accept: 'application/json',
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
         'X-Fantasy-Filter': JSON.stringify(filter),
       },
       cache: 'no-store',
@@ -184,6 +187,8 @@ export async function GET(request: Request) {
     if (!Array.isArray(rawPlayers) || rawPlayers.length === 0) {
       throw new Error('Empty player array from ESPN');
     }
+
+    const remainingGames = Math.max(1, 19 - currentWeek);
 
     const players: Player[] = rawPlayers
       .map((entry: any, index: number): Player | null => {
@@ -221,25 +226,56 @@ export async function GET(request: Request) {
         const tier = Math.min(5, Math.floor(index / 24) + 1);
 
         let seasonProjPts = 0;
+        let weeklyProjPts = 0;
         let avgPts = 0;
 
         if (Array.isArray(p.stats)) {
-          for (const stat of p.stats) {
-            if (stat.statSourceId === 1 && stat.appliedTotal > seasonProjPts) {
-              seasonProjPts = stat.appliedTotal;
-              avgPts = stat.appliedAverage || stat.appliedTotal / 17;
-            } else if (
-              stat.statSourceId === 0 &&
-              stat.appliedTotal > 30 &&
-              seasonProjPts === 0
-            ) {
-              seasonProjPts = stat.appliedTotal;
-              avgPts = stat.appliedAverage || stat.appliedTotal / 17;
-            }
+          // 1. Exact currentWeek projection (statSourceId: 1 = projection, scoringPeriodId: currentWeek)
+          const currentWeekProj = p.stats.find(
+            (s: any) =>
+              s.statSourceId === 1 &&
+              s.scoringPeriodId === currentWeek &&
+              (s.statSplitTypeId === 1 || s.statSplitTypeId === undefined) &&
+              typeof s.appliedTotal === 'number'
+          );
+
+          // 2. Remaining-season / full-season projection (scoringPeriodId: 0)
+          const seasonProj = p.stats.find(
+            (s: any) =>
+              s.statSourceId === 1 &&
+              (s.scoringPeriodId === 0 || s.statSplitTypeId === 0) &&
+              typeof s.appliedTotal === 'number'
+          );
+
+          // 3. Season-to-date actual average (statSourceId: 0)
+          const seasonActual = p.stats.find(
+            (s: any) =>
+              s.statSourceId === 0 &&
+              (s.scoringPeriodId === 0 || s.statSplitTypeId === 0) &&
+              typeof s.appliedTotal === 'number'
+          );
+
+          if (seasonProj && seasonProj.appliedTotal > 0) {
+            seasonProjPts = seasonProj.appliedTotal;
+            avgPts =
+              seasonProj.appliedAverage ||
+              seasonProj.appliedTotal / remainingGames;
+          } else if (seasonActual && seasonActual.appliedAverage > 0) {
+            avgPts = seasonActual.appliedAverage;
+            seasonProjPts = avgPts * remainingGames;
+          }
+
+          if (currentWeekProj && currentWeekProj.appliedTotal > 0) {
+            weeklyProjPts = currentWeekProj.appliedTotal;
+            if (!avgPts) avgPts = weeklyProjPts;
+          } else if (seasonProjPts > 0) {
+            // Divide rest-of-season total by remaining games (never 17 mid-season)
+            weeklyProjPts = avgPts || seasonProjPts / remainingGames;
           }
         }
 
-        if (!seasonProjPts || seasonProjPts < 10) {
+        // Fallback only if ESPN provides no projection stats for this player
+        if (weeklyProjPts <= 0 && seasonProjPts <= 0) {
           const pctOwned = p.ownership?.percentOwned || 0;
           const rankFactor = Math.max(0.05, Math.min(1, pctOwned / 100 || 1 - index / 800));
           const posBase =
@@ -253,10 +289,14 @@ export async function GET(request: Request) {
               ? 100
               : 110;
           seasonProjPts = posBase * rankFactor + (index < 150 ? 65 : 15);
-          avgPts = seasonProjPts / 17;
+          weeklyProjPts = seasonProjPts / 17;
+          avgPts = weeklyProjPts;
         }
 
-        const weeklyProjPts = Number((seasonProjPts / 17).toFixed(1));
+        const roundedWeekly = Number(weeklyProjPts.toFixed(1));
+        const normalizedSeasonProj = Number(
+          Math.max(seasonProjPts, (avgPts || roundedWeekly) * 17).toFixed(1)
+        );
 
         return {
           id: String(p.id),
@@ -268,9 +308,9 @@ export async function GET(request: Request) {
           injuryStatus,
           adp,
           tier,
-          seasonProjPts: Number(seasonProjPts.toFixed(1)),
-          weeklyProjPts,
-          avgPts: Number((avgPts || weeklyProjPts).toFixed(1)),
+          seasonProjPts: normalizedSeasonProj,
+          weeklyProjPts: roundedWeekly,
+          avgPts: Number((avgPts || roundedWeekly).toFixed(1)),
         };
       })
       .filter((p): p is Player => p !== null);
@@ -306,7 +346,7 @@ export async function GET(request: Request) {
 
     return NextResponse.json({
       source: 'Local Cache Fallback',
-      currentWeek: 10,
+      currentWeek: 13,
       count: combinedMap.size,
       players: Array.from(combinedMap.values()),
     });
