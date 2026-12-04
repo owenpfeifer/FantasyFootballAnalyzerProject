@@ -4,12 +4,12 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   Player,
-  Position,
   LineupAssignment,
   RosterSettings,
   DEFAULT_ROSTER_SETTINGS,
   buildLineupSlots,
   isPositionEligibleForSlot,
+  isPlayerEligibleForIR,
   scalePlayerForScoring,
 } from '@/lib/models';
 import { INITIAL_PLAYER_POOL } from '@/lib/cacheStore';
@@ -24,6 +24,7 @@ import LeagueSettingsPanel from '@/components/LeagueSettingsPanel';
 const STORAGE_KEYS = {
   STARTERS: 'ffa_lineup_starters_v1',
   BENCH: 'ffa_lineup_bench_v1',
+  IR: 'ffa_lineup_ir_v1',
   DRAFT_SLOT: 'ffa_draft_slot_v1',
   DRAFTED_IDS: 'ffa_drafted_ids_v1',
   USER_DRAFT_PICKS: 'ffa_user_draft_picks_v1',
@@ -53,6 +54,7 @@ export default function FFAAnalyzerApp() {
 
   const [starters, setStarters] = useState<{ slot: LineupAssignment['slot']; player: Player }[]>([]);
   const [bench, setBench] = useState<Player[]>([]);
+  const [irPlayers, setIrPlayers] = useState<Player[]>([]);
   const [isHydrated, setIsHydrated] = useState<boolean>(false);
 
   // [DEMO-6] Loads ESPN player data and syncs updated projections and statuses onto saved rosters.
@@ -69,47 +71,18 @@ export default function FFAAnalyzerApp() {
     );
     const activeScoringFormat = scoringFormatRef.current;
 
-    setStarters((prev) =>
-      prev.map((s) => {
-        const rawFresh =
-          playerById.get(s.player.id) || playerByName.get(s.player.name.toLowerCase());
-        if (!rawFresh) return s;
-        const fresh = scalePlayerForScoring(rawFresh, activeScoringFormat);
-        return {
-          ...s,
-          player: {
-            ...s.player,
-            ...fresh,
-          },
-        };
-      })
-    );
+    const syncPlayer = (p: Player) => {
+      const rawFresh =
+        playerById.get(p.id) || playerByName.get(p.name.toLowerCase());
+      if (!rawFresh) return p;
+      const fresh = scalePlayerForScoring(rawFresh, activeScoringFormat);
+      return { ...p, ...fresh };
+    };
 
-    setBench((prev) =>
-      prev.map((p) => {
-        const rawFresh =
-          playerById.get(p.id) || playerByName.get(p.name.toLowerCase());
-        if (!rawFresh) return p;
-        const fresh = scalePlayerForScoring(rawFresh, activeScoringFormat);
-        return {
-          ...p,
-          ...fresh,
-        };
-      })
-    );
-
-    setUserDraftPicks((prev) =>
-      prev.map((p) => {
-        const rawFresh =
-          playerById.get(p.id) || playerByName.get(p.name.toLowerCase());
-        if (!rawFresh) return p;
-        const fresh = scalePlayerForScoring(rawFresh, activeScoringFormat);
-        return {
-          ...p,
-          ...fresh,
-        };
-      })
-    );
+    setStarters((prev) => prev.map((s) => ({ ...s, player: syncPlayer(s.player) })));
+    setBench((prev) => prev.map(syncPlayer));
+    setIrPlayers((prev) => prev.map(syncPlayer));
+    setUserDraftPicks((prev) => prev.map(syncPlayer));
 
     if (currentWeek) {
       setRosterSettings((prev) => ({ ...prev, currentWeek }));
@@ -156,16 +129,22 @@ export default function FFAAnalyzerApp() {
     try {
       const savedStarters = window.localStorage.getItem(STORAGE_KEYS.STARTERS);
       const savedBench = window.localStorage.getItem(STORAGE_KEYS.BENCH);
+      const savedIr = window.localStorage.getItem(STORAGE_KEYS.IR);
       const savedDraftSlot = window.localStorage.getItem(STORAGE_KEYS.DRAFT_SLOT);
       const savedDraftedIds = window.localStorage.getItem(STORAGE_KEYS.DRAFTED_IDS);
       const savedUserPicks = window.localStorage.getItem(STORAGE_KEYS.USER_DRAFT_PICKS);
       const savedSettings = window.localStorage.getItem(STORAGE_KEYS.ROSTER_SETTINGS);
 
       let activeFormat = DEFAULT_ROSTER_SETTINGS.scoringFormat;
+      let maxBenchOnLoad = DEFAULT_ROSTER_SETTINGS.bench;
+      let maxIrOnLoad = DEFAULT_ROSTER_SETTINGS.ir;
+
       if (savedSettings) {
         const parsedSettings = JSON.parse(savedSettings);
         const merged = { ...DEFAULT_ROSTER_SETTINGS, ...parsedSettings };
         activeFormat = merged.scoringFormat;
+        maxBenchOnLoad = merged.bench ?? 0;
+        maxIrOnLoad = merged.ir ?? 0;
         setRosterSettings(merged);
       }
       if (savedStarters) {
@@ -182,7 +161,21 @@ export default function FFAAnalyzerApp() {
       if (savedBench) {
         const parsedBench = JSON.parse(savedBench);
         if (Array.isArray(parsedBench)) {
-          setBench(parsedBench.map((p) => scalePlayerForScoring(p, activeFormat)));
+          setBench(
+            parsedBench
+              .slice(0, maxBenchOnLoad)
+              .map((p) => scalePlayerForScoring(p, activeFormat))
+          );
+        }
+      }
+      if (savedIr) {
+        const parsedIr = JSON.parse(savedIr);
+        if (Array.isArray(parsedIr)) {
+          setIrPlayers(
+            parsedIr
+              .slice(0, maxIrOnLoad)
+              .map((p) => scalePlayerForScoring(p, activeFormat))
+          );
         }
       }
       if (savedDraftSlot) {
@@ -213,6 +206,7 @@ export default function FFAAnalyzerApp() {
     try {
       window.localStorage.setItem(STORAGE_KEYS.STARTERS, JSON.stringify(starters));
       window.localStorage.setItem(STORAGE_KEYS.BENCH, JSON.stringify(bench));
+      window.localStorage.setItem(STORAGE_KEYS.IR, JSON.stringify(irPlayers));
       window.localStorage.setItem(STORAGE_KEYS.DRAFT_SLOT, String(draftPickSlot));
       window.localStorage.setItem(STORAGE_KEYS.DRAFTED_IDS, JSON.stringify(Array.from(draftedIds)));
       window.localStorage.setItem(STORAGE_KEYS.USER_DRAFT_PICKS, JSON.stringify(userDraftPicks));
@@ -220,11 +214,47 @@ export default function FFAAnalyzerApp() {
     } catch (err) {
       console.error('Failed to save state to localStorage:', err);
     }
-  }, [starters, bench, draftPickSlot, draftedIds, userDraftPicks, rosterSettings, isHydrated]);
+  }, [starters, bench, irPlayers, draftPickSlot, draftedIds, userDraftPicks, rosterSettings, isHydrated]);
 
   const currentUserTeamPlayers = useMemo(() => {
-    return [...starters.map((s) => s.player), ...bench];
-  }, [starters, bench]);
+    return [...starters.map((s) => s.player), ...bench, ...irPlayers];
+  }, [starters, bench, irPlayers]);
+
+  const handleSetBench: React.Dispatch<React.SetStateAction<Player[]>> = useCallback(
+    (nextBenchOrUpdater) => {
+      const maxBench = Math.max(0, rosterSettings.bench ?? 0);
+      setBench((prev) => {
+        const resolved =
+          typeof nextBenchOrUpdater === 'function'
+            ? nextBenchOrUpdater(prev)
+            : nextBenchOrUpdater;
+        const unique = resolved.filter(
+          (p, idx, arr) => arr.findIndex((item) => item.id === p.id) === idx
+        );
+        return unique.slice(0, maxBench);
+      });
+    },
+    [rosterSettings.bench]
+  );
+
+  const handleSetIrPlayers: React.Dispatch<React.SetStateAction<Player[]>> = useCallback(
+    (nextIrOrUpdater) => {
+      const maxIr = Math.max(0, rosterSettings.ir ?? 0);
+      setIrPlayers((prev) => {
+        const resolved =
+          typeof nextIrOrUpdater === 'function'
+            ? nextIrOrUpdater(prev)
+            : nextIrOrUpdater;
+        const unique = resolved.filter(
+          (p, idx, arr) =>
+            isPlayerEligibleForIR(p) &&
+            arr.findIndex((item) => item.id === p.id) === idx
+        );
+        return unique.slice(0, maxIr);
+      });
+    },
+    [rosterSettings.ir]
+  );
 
   // [DEMO-8] Updates scoring format and roster slots across all tabs and rescales saved players.
   const handleUpdateRosterSettings = (nextSettings: RosterSettings) => {
@@ -252,12 +282,21 @@ export default function FFAAnalyzerApp() {
       }
     });
 
+    const nextMaxIr = Math.max(0, nextSettings.ir ?? 0);
+    const scaledIr = formatChanged
+      ? irPlayers.map((p) => scalePlayerForScoring(p, nextSettings.scoringFormat))
+      : irPlayers;
+    const keptIr = scaledIr.slice(0, nextMaxIr);
+    const displacedFromIr = scaledIr.slice(nextMaxIr);
+
+    const nextMaxBench = Math.max(0, nextSettings.bench ?? 0);
     setStarters(keptStarters);
+    setIrPlayers(keptIr);
     setBench((prev) => {
       const scaledBench = formatChanged
         ? prev.map((p) => scalePlayerForScoring(p, nextSettings.scoringFormat))
         : prev;
-      return [...scaledBench, ...displacedToBench];
+      return [...scaledBench, ...displacedToBench, ...displacedFromIr].slice(0, nextMaxBench);
     });
 
     if (formatChanged) {
@@ -267,16 +306,16 @@ export default function FFAAnalyzerApp() {
     }
   };
 
-  // [DEMO-10] Adds drafted user picks to open starter or bench slots while enforcing roster limits.
+  // [DEMO-10] Adds drafted user picks to open starter, bench, or IR slots while enforcing roster limits.
   const handleDraftPlayer = (player: Player, byUser: boolean) => {
-    // Tracking picks made by other teams is always allowed
     if (!byUser) {
       setDraftedIds((prev) => new Set(prev).add(player.id));
       return;
     }
 
     const activeSlots = buildLineupSlots(rosterSettings);
-    const totalRosterLimit = activeSlots.length + rosterSettings.bench;
+    const maxIr = Math.max(0, rosterSettings.ir ?? 0);
+    const totalRosterLimit = activeSlots.length + rosterSettings.bench + maxIr;
 
     if (currentUserTeamPlayers.length >= totalRosterLimit) {
       setDraftLimitNotice(
@@ -287,10 +326,19 @@ export default function FFAAnalyzerApp() {
 
     const scaledPlayer = scalePlayerForScoring(player, rosterSettings.scoringFormat);
 
-    const alreadyOnTeam =
-      starters.some((s) => s.player.id === scaledPlayer.id) ||
-      bench.some((p) => p.id === scaledPlayer.id);
+    const alreadyOnTeam = currentUserTeamPlayers.some((p) => p.id === scaledPlayer.id);
     if (alreadyOnTeam) return;
+
+    // Route IR-eligible drafted players to an open IR slot first if available
+    if (isPlayerEligibleForIR(scaledPlayer) && irPlayers.length < maxIr) {
+      setDraftLimitNotice(null);
+      setDraftedIds((prev) => new Set(prev).add(scaledPlayer.id));
+      setUserDraftPicks((prev) =>
+        prev.some((p) => p.id === scaledPlayer.id) ? prev : [...prev, scaledPlayer]
+      );
+      handleSetIrPlayers((prev) => [...prev, scaledPlayer]);
+      return;
+    }
 
     const filledSlots = new Set(starters.map((s) => s.slot));
 
@@ -310,7 +358,6 @@ export default function FFAAnalyzerApp() {
           isPositionEligibleForSlot(scaledPlayer.position, slot)
       );
 
-    // Block adding extra bench-only positions once all bench spots are full so required starter slots stay open
     if (!targetSlot && bench.length >= rosterSettings.bench) {
       const openStarterNames = activeSlots.filter((slot) => !filledSlots.has(slot));
       setDraftLimitNotice(
@@ -328,11 +375,10 @@ export default function FFAAnalyzerApp() {
     if (targetSlot) {
       setStarters((prev) => [...prev, { slot: targetSlot, player: scaledPlayer }]);
     } else {
-      setBench((prev) => [...prev, scaledPlayer]);
+      handleSetBench((prev) => [...prev, scaledPlayer]);
     }
   };
 
-  // [DEMO-11] Resets the draft board and draft class.
   const handleResetDraft = () => {
     setDraftedIds(new Set());
     setUserDraftPicks([]);
@@ -348,23 +394,30 @@ export default function FFAAnalyzerApp() {
   const handleClearRoster = () => {
     setStarters([]);
     setBench([]);
+    setIrPlayers([]);
     setDraftLimitNotice(null);
     try {
       window.localStorage.removeItem(STORAGE_KEYS.STARTERS);
       window.localStorage.removeItem(STORAGE_KEYS.BENCH);
+      window.localStorage.removeItem(STORAGE_KEYS.IR);
     } catch {
       // Ignore storage errors
     }
   };
 
-  // [DEMO-9] Swaps traded players on the user's roster and auto-optimizes the new lineup.
+  // [DEMO-9] Swaps traded players on the user's roster while keeping IR players in IR.
   const handleApplyTradeToRoster = (sendPlayers: Player[], receivePlayers: Player[]) => {
     const sendIds = new Set(sendPlayers.map((p) => p.id));
-    const remainingRoster = currentUserTeamPlayers.filter((p) => !sendIds.has(p.id));
-    const updatedRoster = [...remainingRoster, ...receivePlayers];
+    const remainingIr = irPlayers.filter((p) => !sendIds.has(p.id));
+    const remainingActivePool = [...starters.map((s) => s.player), ...bench].filter(
+      (p) => !sendIds.has(p.id)
+    );
+    const updatedRoster = [...remainingActivePool, ...receivePlayers];
     const solved = solveBestRoster(updatedRoster, rosterSettings);
+    const maxBench = Math.max(0, rosterSettings.bench ?? 0);
+    setIrPlayers(remainingIr);
     setStarters(solved.starters);
-    setBench(solved.bench);
+    setBench(solved.bench.slice(0, maxBench));
   };
 
   return (
@@ -407,7 +460,9 @@ export default function FFAAnalyzerApp() {
             starters={starters}
             setStarters={setStarters}
             bench={bench}
-            setBench={setBench}
+            setBench={handleSetBench}
+            irPlayers={irPlayers}
+            setIrPlayers={handleSetIrPlayers}
             rosterSettings={rosterSettings}
             onUpdateRosterSettings={handleUpdateRosterSettings}
             isHydrated={isHydrated}

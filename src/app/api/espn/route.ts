@@ -6,7 +6,7 @@ import { Player, Position, InjuryStatus } from '@/lib/models';
 import { INITIAL_PLAYER_POOL, INITIAL_USER_ROSTER, TRADE_DEMO_PLAYERS } from '@/lib/cacheStore';
 
 const CACHE_DIR = path.join(process.cwd(), '.next', 'cache');
-const CACHE_FILE = path.join(CACHE_DIR, 'espn-players-cache-v5.json');
+const CACHE_FILE = path.join(CACHE_DIR, 'espn-players-cache-v6.json');
 const CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour standard cache TTL
 const MIN_REFRESH_COOLDOWN_MS = 60 * 1000; // 60s minimum interval between live ESPN pulls
 
@@ -228,6 +228,7 @@ export async function GET(request: Request) {
         let seasonProjPts = 0;
         let weeklyProjPts = 0;
         let avgPts = 0;
+        let hasExplicitWeeklyProj = false;
 
         if (Array.isArray(p.stats)) {
           // 1. Exact currentWeek projection (statSourceId: 1 = projection, scoringPeriodId: currentWeek)
@@ -265,17 +266,19 @@ export async function GET(request: Request) {
             seasonProjPts = avgPts * remainingGames;
           }
 
-          if (currentWeekProj && currentWeekProj.appliedTotal > 0) {
-            weeklyProjPts = currentWeekProj.appliedTotal;
-            if (!avgPts) avgPts = weeklyProjPts;
+          // Respect explicit 0-point weekly projections from ESPN (e.g., Questionable players projected to sit)
+          if (currentWeekProj && typeof currentWeekProj.appliedTotal === 'number') {
+            hasExplicitWeeklyProj = true;
+            weeklyProjPts = Math.max(0, currentWeekProj.appliedTotal);
+            if (!avgPts && weeklyProjPts > 0) avgPts = weeklyProjPts;
           } else if (seasonProjPts > 0) {
-            // Divide rest-of-season total by remaining games (never 17 mid-season)
+            // Divide rest-of-season total by remaining games only when ESPN has no currentWeek entry
             weeklyProjPts = avgPts || seasonProjPts / remainingGames;
           }
         }
 
-        // Fallback only if ESPN provides no projection stats for this player
-        if (weeklyProjPts <= 0 && seasonProjPts <= 0) {
+        // Fallback only if ESPN provides no projection stats at all for this player
+        if (!hasExplicitWeeklyProj && weeklyProjPts <= 0 && seasonProjPts <= 0) {
           const pctOwned = p.ownership?.percentOwned || 0;
           const rankFactor = Math.max(0.05, Math.min(1, pctOwned / 100 || 1 - index / 800));
           const posBase =

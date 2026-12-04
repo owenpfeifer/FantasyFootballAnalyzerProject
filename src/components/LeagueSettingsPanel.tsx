@@ -27,7 +27,8 @@ export default function LeagueSettingsPanel({
     min: number,
     max: number
   ) => {
-    const nextVal = Math.max(min, Math.min(max, rosterSettings[key] + delta));
+    const currentVal = rosterSettings[key] ?? 0;
+    const nextVal = Math.max(min, Math.min(max, currentVal + delta));
     onUpdateRosterSettings({
       ...rosterSettings,
       [key]: nextVal,
@@ -58,7 +59,10 @@ export default function LeagueSettingsPanel({
     { key: 'k', label: 'Kicker (K)', sub: 'Placekicker', min: 0, max: 2 },
     { key: 'dst', label: 'Team D/ST', sub: 'Defense', min: 0, max: 2 },
     { key: 'bench', label: 'Bench Spots', sub: 'Reserve Slots', min: 0, max: 15 },
+    { key: 'ir', label: 'IR Slots', sub: 'Injured Reserve (OUT / IR)', min: 0, max: 5 },
   ];
+
+  const irCount = rosterSettings.ir ?? 0;
 
   return (
     <div className="max-w-6xl mx-auto mb-6 space-y-3">
@@ -75,6 +79,7 @@ export default function LeagueSettingsPanel({
             {rosterSettings.qb} QB, {rosterSettings.rb} RB, {rosterSettings.wr} WR,{' '}
             {rosterSettings.te} TE, {rosterSettings.flex} FLEX
             {rosterSettings.superflex > 0 ? `, ${rosterSettings.superflex} SFLX` : ''}
+            {irCount > 0 ? `, ${irCount} IR` : ''}
           </span>
         </div>
 
@@ -208,40 +213,45 @@ export default function LeagueSettingsPanel({
             </div>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-3">
-            {settingControls.map((ctrl) => (
-              <div
-                key={ctrl.key}
-                className="p-3 rounded-xl bg-[#070b14] border border-slate-800 flex flex-col justify-between gap-2"
-              >
-                <div>
-                  <div className="text-xs font-bold text-white">{ctrl.label}</div>
-                  <div className="text-[10px] text-slate-500">{ctrl.sub}</div>
-                </div>
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-3">
+            {settingControls.map((ctrl) => {
+              const value = rosterSettings[ctrl.key] ?? 0;
+              return (
+                <div
+                  key={ctrl.key}
+                  className="p-3 rounded-xl bg-[#070b14] border border-slate-800 flex flex-col justify-between gap-2"
+                >
+                  <div>
+                    <div className="text-xs font-bold text-white">{ctrl.label}</div>
+                    <div className="text-[10px] text-slate-500">{ctrl.sub}</div>
+                  </div>
 
-                <div className="flex items-center justify-between pt-1">
-                  <button
-                    type="button"
-                    onClick={() => adjustSetting(ctrl.key, -1, ctrl.min, ctrl.max)}
-                    disabled={rosterSettings[ctrl.key] <= ctrl.min}
-                    className="w-7 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-30 flex items-center justify-center text-slate-200 transition"
-                  >
-                    <Minus className="w-3.5 h-3.5" />
-                  </button>
-                  <span className="font-mono font-bold text-base text-emerald-400">
-                    {rosterSettings[ctrl.key]}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => adjustSetting(ctrl.key, 1, ctrl.min, ctrl.max)}
-                    disabled={rosterSettings[ctrl.key] >= ctrl.max}
-                    className="w-7 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-30 flex items-center justify-center text-slate-200 transition"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                  </button>
+                  <div className="flex items-center justify-between pt-1">
+                    <button
+                      type="button"
+                      aria-label={`Decrease ${ctrl.label}`}
+                      onClick={() => adjustSetting(ctrl.key, -1, ctrl.min, ctrl.max)}
+                      disabled={value <= ctrl.min}
+                      className="w-7 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-30 flex items-center justify-center text-slate-200 transition"
+                    >
+                      <Minus className="w-3.5 h-3.5" />
+                    </button>
+                    <span className="font-mono font-bold text-base text-emerald-400">
+                      {value}
+                    </span>
+                    <button
+                      type="button"
+                      aria-label={`Increase ${ctrl.label}`}
+                      onClick={() => adjustSetting(ctrl.key, 1, ctrl.min, ctrl.max)}
+                      disabled={value >= ctrl.max}
+                      className="w-7 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-30 flex items-center justify-center text-slate-200 transition"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       )}

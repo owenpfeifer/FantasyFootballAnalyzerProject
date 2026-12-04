@@ -30,6 +30,7 @@ export interface RosterSettings {
   k: number;           // 0 - 2
   dst: number;         // 0 - 2
   bench: number;       // 0 - 15
+  ir: number;          // 0 - 5 (Injured Reserve slots, separate from bench)
 }
 
 export const DEFAULT_ROSTER_SETTINGS: RosterSettings = {
@@ -45,6 +46,7 @@ export const DEFAULT_ROSTER_SETTINGS: RosterSettings = {
   k: 1,
   dst: 0,
   bench: 6,
+  ir: 1,
 };
 
 export const SCORING_MULTIPLIERS: Record<ScoringFormat, Record<Position, number>> = {
@@ -85,6 +87,14 @@ export function isPositionEligibleForSlot(position: Position, slot: LineupSlot):
   return false;
 }
 
+/**
+ * ESPN IR eligibility: players designated OUT or IR qualify for IR slots.
+ */
+export function isPlayerEligibleForIR(player: Player): boolean {
+  const status = player.injuryStatus || 'ACTIVE';
+  return status === 'OUT' || status === 'IR';
+}
+
 export interface Player {
   id: string;
   name: string;
@@ -104,18 +114,12 @@ export interface Player {
   drafted?: boolean;
 }
 
-/**
- * Returns true if the player is on Bye for the given week or ruled Out / IR / Suspended / Doubtful
- */
 export function isPlayerUnavailableForWeek(player: Player, currentWeek: number): boolean {
   if (player.byeWeek === currentWeek) return true;
   const status = player.injuryStatus || 'ACTIVE';
   return ['OUT', 'IR', 'SUSPENDED', 'DOUBTFUL'].includes(status);
 }
 
-/**
- * Returns a human-readable reason if a player should not be started this week
- */
 export function getPlayerUnavailabilityLabel(player: Player, currentWeek: number): string | null {
   if (player.byeWeek === currentWeek) return `BYE (Wk ${currentWeek})`;
   const status = player.injuryStatus || 'ACTIVE';
@@ -127,10 +131,6 @@ export function getPlayerUnavailabilityLabel(player: Player, currentWeek: number
   return null;
 }
 
-/**
- * Calculates effective weekly projected points for lineup optimization.
- * Players on a Bye week or Out/IR/Suspended score 0.0 for the week; Doubtful players are heavily discounted.
- */
 export function getEffectiveWeeklyPts(player: Player, currentWeek: number): number {
   if (player.byeWeek === currentWeek) return 0;
   const status = player.injuryStatus || 'ACTIVE';
@@ -139,9 +139,6 @@ export function getEffectiveWeeklyPts(player: Player, currentWeek: number): numb
   return player.weeklyProjPts;
 }
 
-/**
- * Losslessly scales a player's projections to the active ScoringFormat
- */
 export function scalePlayerForScoring(player: Player, format: ScoringFormat): Player {
   const baseSeason = player.baseSeasonProjPts ?? player.seasonProjPts;
   const baseWeekly = player.baseWeeklyProjPts ?? player.weeklyProjPts;

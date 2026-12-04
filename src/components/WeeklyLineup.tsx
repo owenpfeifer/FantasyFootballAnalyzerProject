@@ -11,6 +11,8 @@ import {
   Trash2,
   HardDrive,
   Calendar,
+  ArrowRight,
+  ArrowLeft,
 } from 'lucide-react';
 import {
   Player,
@@ -20,6 +22,7 @@ import {
   RosterSettings,
   buildLineupSlots,
   isPositionEligibleForSlot,
+  isPlayerEligibleForIR,
   isPlayerUnavailableForWeek,
   getPlayerUnavailabilityLabel,
   getEffectiveWeeklyPts,
@@ -65,6 +68,8 @@ interface WeeklyLineupProps {
   >;
   bench: Player[];
   setBench: React.Dispatch<React.SetStateAction<Player[]>>;
+  irPlayers?: Player[];
+  setIrPlayers?: React.Dispatch<React.SetStateAction<Player[]>>;
   rosterSettings: RosterSettings;
   onUpdateRosterSettings: (next: RosterSettings) => void;
   isHydrated: boolean;
@@ -77,6 +82,8 @@ export default function WeeklyLineup({
   setStarters,
   bench,
   setBench,
+  irPlayers = [],
+  setIrPlayers,
   rosterSettings,
   onUpdateRosterSettings,
   isHydrated,
@@ -86,6 +93,10 @@ export default function WeeklyLineup({
   const [rosterFilterQuery, setRosterFilterQuery] = useState('');
 
   const currentWeek = rosterSettings.currentWeek;
+  const maxBenchSpots = Math.max(0, rosterSettings.bench ?? 0);
+  const maxIrSpots = Math.max(0, rosterSettings.ir ?? 0);
+  const isBenchFull = bench.length >= maxBenchSpots;
+  const isIrFull = irPlayers.length >= maxIrSpots;
 
   const activeSlots = useMemo(
     () => buildLineupSlots(rosterSettings),
@@ -93,8 +104,8 @@ export default function WeeklyLineup({
   );
 
   const currentUserTeamPlayers = useMemo(() => {
-    return [...starters.map((s) => s.player), ...bench];
-  }, [starters, bench]);
+    return [...starters.map((s) => s.player), ...bench, ...irPlayers];
+  }, [starters, bench, irPlayers]);
 
   const lineupEvaluation = useMemo(
     () => OptimalLineup(starters, bench, rosterSettings),
@@ -135,21 +146,44 @@ export default function WeeklyLineup({
 
   const handleAddPlayerToRoster = (
     player: Player,
-    destination: 'AUTO_STARTER' | 'BENCH'
+    destination: 'AUTO_STARTER' | 'BENCH' | 'IR'
   ) => {
-    // If player is on Bye or Out/IR/Doubtful, send to Bench automatically when clicking Add
+    const alreadyRostered = currentUserTeamPlayers.some((p) => p.id === player.id);
+    if (alreadyRostered) return;
+
+    if (destination === 'IR') {
+      if (!isPlayerEligibleForIR(player) || isIrFull || !setIrPlayers) return;
+      setIrPlayers((prev) => (prev.length >= maxIrSpots ? prev : [...prev, player]));
+      setAddPlayerSearchQuery('');
+      return;
+    }
+
     const unavailable = isPlayerUnavailableForWeek(player, currentWeek);
     if (destination === 'BENCH' || unavailable) {
-      setBench((prev) => [...prev, player]);
+      if (isBenchFull) return;
+      setBench((prev) => (prev.length >= maxBenchSpots ? prev : [...prev, player]));
     } else {
       const targetSlot = findOpenSlotForPosition(player.position);
       if (targetSlot) {
         setStarters((prev) => [...prev, { slot: targetSlot, player }]);
       } else {
-        setBench((prev) => [...prev, player]);
+        if (isBenchFull) return;
+        setBench((prev) => (prev.length >= maxBenchSpots ? prev : [...prev, player]));
       }
     }
     setAddPlayerSearchQuery('');
+  };
+
+  const handleMoveBenchToIR = (player: Player) => {
+    if (!setIrPlayers || !isPlayerEligibleForIR(player) || isIrFull) return;
+    setBench((prev) => prev.filter((p) => p.id !== player.id));
+    setIrPlayers((prev) => (prev.length >= maxIrSpots ? prev : [...prev, player]));
+  };
+
+  const handleMoveIRToBench = (player: Player) => {
+    if (!setIrPlayers || isBenchFull) return;
+    setIrPlayers((prev) => prev.filter((p) => p.id !== player.id));
+    setBench((prev) => (prev.length >= maxBenchSpots ? prev : [...prev, player]));
   };
 
   const handleRemoveStarter = (slot: LineupSlot) => {
@@ -160,11 +194,17 @@ export default function WeeklyLineup({
     setBench((prev) => prev.filter((p) => p.id !== playerId));
   };
 
+  const handleRemoveFromIR = (playerId: string) => {
+    if (!setIrPlayers) return;
+    setIrPlayers((prev) => prev.filter((p) => p.id !== playerId));
+  };
+
   const handleOptimizeLineup = () => {
-    if (currentUserTeamPlayers.length === 0) return;
-    const solved = solveBestRoster(currentUserTeamPlayers, rosterSettings);
+    const activeRosterPool = [...starters.map((s) => s.player), ...bench];
+    if (activeRosterPool.length === 0) return;
+    const solved = solveBestRoster(activeRosterPool, rosterSettings);
     setStarters(solved.starters);
-    setBench(solved.bench);
+    setBench(solved.bench.slice(0, maxBenchSpots));
   };
 
   return (
@@ -184,12 +224,12 @@ export default function WeeklyLineup({
           <p className="text-sm text-slate-400 mt-1">
             <strong className="text-emerald-400">{SCORING_LABELS[rosterSettings.scoringFormat]}</strong> •{' '}
             Week {currentWeek} • {activeSlots.length} Starters ({rosterSettings.flex} FLEX
-            {rosterSettings.superflex > 0 ? `, ${rosterSettings.superflex} SFLX` : ''})
+            {rosterSettings.superflex > 0 ? `, ${rosterSettings.superflex} SFLX` : ''}
+            {maxIrSpots > 0 ? `, ${maxIrSpots} IR` : ''})
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
-          {/* Active NFL Week Selector for Bye Week Detection */}
           <div className="flex items-center gap-2 px-3 py-2.5 rounded-xl bg-[#0b101e] border border-slate-700/80">
             <Calendar className="w-4 h-4 text-emerald-400" />
             <label htmlFor="week-select" className="text-xs font-semibold text-slate-300">
@@ -235,7 +275,7 @@ export default function WeeklyLineup({
 
           <button
             onClick={handleOptimizeLineup}
-            disabled={currentUserTeamPlayers.length === 0}
+            disabled={starters.length + bench.length === 0}
             className="flex items-center gap-2 px-5 py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-slate-950 font-bold text-sm transition shadow-lg shadow-emerald-500/10"
           >
             <Zap className="w-4 h-4 fill-current" />
@@ -248,7 +288,7 @@ export default function WeeklyLineup({
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4 p-5 rounded-2xl bg-[#0b101e] border border-slate-800">
         <div className="md:col-span-2 relative">
           <label className="block text-xs font-semibold uppercase tracking-wider text-emerald-400 mb-1.5">
-            1. Search All {allEspnPlayers.length} ESPN Players &amp; Click to Add to Your Team
+1. Search All {allEspnPlayers.length} ESPN Players &amp; Click to Add to Your Team
           </label>
           <div className="relative">
             <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
@@ -273,7 +313,14 @@ export default function WeeklyLineup({
             <div className="absolute z-30 mt-1.5 w-full rounded-xl bg-[#0f172a] border border-slate-700 shadow-2xl divide-y divide-slate-800 max-h-80 overflow-y-auto">
               {espnAddToTeamResults.map((p) => {
                 const unavailable = isPlayerUnavailableForWeek(p, currentWeek);
+                const irEligible = isPlayerEligibleForIR(p);
                 const effPts = getEffectiveWeeklyPts(p, currentWeek);
+                const hasEligibleStarterSlot =
+                  !unavailable && findOpenSlotForPosition(p.position) !== null;
+                const canAddToStarter = hasEligibleStarterSlot || !isBenchFull;
+                const canAddToBench = !isBenchFull;
+                const canAddToIR = irEligible && !isIrFull && Boolean(setIrPlayers);
+
                 return (
                   <div
                     key={p.id}
@@ -304,17 +351,28 @@ export default function WeeklyLineup({
                     <div className="flex items-center gap-2">
                       {!unavailable && (
                         <button
+                          disabled={!canAddToStarter}
                           onClick={() => handleAddPlayerToRoster(p, 'AUTO_STARTER')}
-                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition"
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-bold transition"
                         >
                           <Plus className="w-3.5 h-3.5" /> Add Starter
                         </button>
                       )}
+                      {irEligible && maxIrSpots > 0 && (
+                        <button
+                          disabled={!canAddToIR}
+                          onClick={() => handleAddPlayerToRoster(p, 'IR')}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-rose-900/80 hover:bg-rose-800 disabled:opacity-40 disabled:cursor-not-allowed text-rose-200 border border-rose-700/60 text-xs font-bold transition"
+                        >
+                          <Plus className="w-3.5 h-3.5" /> {isIrFull ? 'IR Full' : 'Add IR'}
+                        </button>
+                      )}
                       <button
+                        disabled={!canAddToBench}
                         onClick={() => handleAddPlayerToRoster(p, 'BENCH')}
-                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold transition"
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed text-slate-200 text-xs font-semibold transition"
                       >
-                        <Plus className="w-3.5 h-3.5" /> Add Bench
+                        <Plus className="w-3.5 h-3.5" /> {isBenchFull ? 'Bench Full' : 'Add Bench'}
                       </button>
                     </div>
                   </div>
@@ -326,7 +384,7 @@ export default function WeeklyLineup({
 
         <div>
           <label className="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1.5">
-            2. Filter Your Added Players
+2. Filter Your Added Players
           </label>
           <div className="relative">
             <Search className="w-4 h-4 text-slate-500 absolute left-3.5 top-3" />
@@ -442,7 +500,7 @@ export default function WeeklyLineup({
                         {assigned.player.byeWeek}
                         {assigned.warningReason && (
                           <span className="text-amber-400 ml-2 font-medium">
-                            • {assigned.warningReason}
+- {assigned.warningReason}
                           </span>
                         )}
                       </div>
@@ -474,52 +532,161 @@ export default function WeeklyLineup({
           </div>
         </div>
 
-        {/* Bench */}
-        <div className="space-y-4">
-          <div className="flex items-center justify-between">
-            <h3 className="font-bold text-base text-white flex items-center gap-2">
-              <span className="w-2 h-2 rounded-full bg-slate-500" />
-              Bench
-            </h3>
-            <span className="text-xs text-slate-400">
-              {bench.length} / {rosterSettings.bench} Spots
-            </span>
+        {/* Right Column: Bench + Injured Reserve (IR) */}
+        <div className="space-y-6">
+          {/* Bench */}
+          <div className="space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="font-bold text-base text-white flex items-center gap-2">
+                <span className="w-2 h-2 rounded-full bg-slate-500" />
+                Bench
+              </h3>
+              <span className="text-xs text-slate-400">
+                {bench.length} / {maxBenchSpots} Spots
+              </span>
+            </div>
+
+            <div className="p-4 rounded-2xl bg-[#0b101e] border border-slate-800/90 space-y-2.5">
+              {bench.length === 0 ? (
+                <div className="p-8 rounded-xl border border-dashed border-slate-800 text-center space-y-2">
+                  <p className="text-xs font-medium text-slate-400">
+                    {maxBenchSpots === 0 ? 'Bench is set to 0 spots' : 'No bench players added'}
+                  </p>
+                  <p className="text-[11px] text-slate-500">
+                    {maxBenchSpots === 0
+                      ? 'Increase Bench Spots in League Settings to add reserve players.'
+                      : 'Players on a Bye week or listed as Out/IR are automatically placed on your bench.'}
+                  </p>
+                </div>
+              ) : (
+                bench
+                  .filter((p) => {
+                    const q = rosterFilterQuery.toLowerCase().trim();
+                    return (
+                      !q ||
+                      p.name.toLowerCase().includes(q) ||
+                      p.team.toLowerCase().includes(q) ||
+                      p.position.toLowerCase().includes(q)
+                    );
+                  })
+                  .map((player) => {
+                    const effPts = getEffectiveWeeklyPts(player, currentWeek);
+                    const unavailable = isPlayerUnavailableForWeek(player, currentWeek);
+                    const canMoveToIR =
+                      isPlayerEligibleForIR(player) && maxIrSpots > 0 && Boolean(setIrPlayers);
+
+                    return (
+                      <div
+                        key={player.id}
+                        className="flex items-center justify-between p-3.5 rounded-xl bg-[#070b14] border border-slate-800/90 gap-2"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <span className="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-slate-400 font-semibold text-xs shrink-0">
+                            Bench
+                          </span>
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="font-bold text-white text-sm truncate">
+                                {player.name}
+                              </span>
+                              {renderStatusBadge(player, currentWeek)}
+                            </div>
+                            <div className="text-xs text-slate-500 mt-0.5">
+                              {player.position} - {player.team} • Bye Wk {player.byeWeek}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          {canMoveToIR && (
+                            <button
+                              type="button"
+                              disabled={isIrFull}
+                              title={
+                                isIrFull
+                                  ? 'All IR slots are full'
+                                  : 'Move eligible player to IR slot'
+                              }
+                              onClick={() => handleMoveBenchToIR(player)}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-rose-950/80 hover:bg-rose-900/90 disabled:opacity-40 disabled:cursor-not-allowed text-rose-300 border border-rose-700/60 text-[11px] font-bold transition"
+                            >
+                              Move to IR <ArrowRight className="w-3 h-3" />
+                            </button>
+                          )}
+                          <div className="text-right">
+                            <div
+                              className={`font-bold text-base ${
+                                unavailable ? 'text-rose-400' : 'text-white'
+                              }`}
+                            >
+                              {effPts.toFixed(1)}
+                            </div>
+                            <div className="text-[10px] uppercase text-slate-500">Proj Pts</div>
+                          </div>
+                          <button
+                            title="Remove from Bench"
+                            onClick={() => handleRemoveFromBench(player.id)}
+                            className="p-1 text-slate-500 hover:text-rose-400 transition"
+                          >
+                            <X className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })
+              )}
+            </div>
           </div>
 
-          <div className="p-4 rounded-2xl bg-[#0b101e] border border-slate-800/90 space-y-2.5">
-            {bench.length === 0 ? (
-              <div className="p-8 rounded-xl border border-dashed border-slate-800 text-center space-y-2">
-                <p className="text-xs font-medium text-slate-400">No bench players added</p>
-                <p className="text-[11px] text-slate-500">
-                  Players on a Bye week or listed as Out/IR are automatically placed on your bench.
-                </p>
-              </div>
-            ) : (
-              bench
-                .filter((p) => {
-                  const q = rosterFilterQuery.toLowerCase().trim();
-                  return (
-                    !q ||
-                    p.name.toLowerCase().includes(q) ||
-                    p.team.toLowerCase().includes(q) ||
-                    p.position.toLowerCase().includes(q)
-                  );
-                })
-                .map((player) => {
-                  const effPts = getEffectiveWeeklyPts(player, currentWeek);
-                  const unavailable = isPlayerUnavailableForWeek(player, currentWeek);
-                  return (
+          {/* Injured Reserve (IR) */}
+          <div className="space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="font-bold text-base text-white flex items-center gap-2">
+                <span className="w-2 h-2 rounded-full bg-rose-500" />
+                Injured Reserve (IR)
+              </h3>
+              <span className="text-xs text-slate-400">
+                {irPlayers.length} / {maxIrSpots} Spots
+              </span>
+            </div>
+
+            <div className="p-4 rounded-2xl bg-[#0b101e] border border-slate-800/90 space-y-2.5">
+              {irPlayers.length === 0 ? (
+                <div className="p-6 rounded-xl border border-dashed border-slate-800 text-center space-y-1.5">
+                  <p className="text-xs font-medium text-slate-400">
+                    {maxIrSpots === 0 ? 'IR is set to 0 spots' : 'No players on IR'}
+                  </p>
+                  <p className="text-[11px] text-slate-500">
+                    {maxIrSpots === 0
+                      ? 'Increase IR Slots in League Settings to stash OUT/IR players off your bench.'
+                      : 'Move OUT or IR-designated players from your bench here to open a bench spot.'}
+                  </p>
+                </div>
+              ) : (
+                irPlayers
+                  .filter((p) => {
+                    const q = rosterFilterQuery.toLowerCase().trim();
+                    return (
+                      !q ||
+                      p.name.toLowerCase().includes(q) ||
+                      p.team.toLowerCase().includes(q) ||
+                      p.position.toLowerCase().includes(q)
+                    );
+                  })
+                  .map((player) => (
                     <div
                       key={player.id}
-                      className="flex items-center justify-between p-3.5 rounded-xl bg-[#070b14] border border-slate-800/90"
+                      className="flex items-center justify-between p-3.5 rounded-xl bg-[#070b14] border border-rose-900/40 gap-2"
                     >
-                      <div className="flex items-center gap-3">
-                        <span className="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-slate-400 font-semibold text-xs">
-                          Bench
+                      <div className="flex items-center gap-3 min-w-0">
+                        <span className="px-2.5 py-1.5 rounded-lg bg-rose-950/70 border border-rose-800/60 text-rose-300 font-bold text-xs shrink-0">
+                          IR
                         </span>
-                        <div>
-                          <div className="flex items-center gap-2">
-                            <span className="font-bold text-white text-sm">{player.name}</span>
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="font-bold text-white text-sm truncate">
+                              {player.name}
+                            </span>
                             {renderStatusBadge(player, currentWeek)}
                           </div>
                           <div className="text-xs text-slate-500 mt-0.5">
@@ -528,29 +695,32 @@ export default function WeeklyLineup({
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-3">
-                        <div className="text-right">
-                          <div
-                            className={`font-bold text-base ${
-                              unavailable ? 'text-rose-400' : 'text-white'
-                            }`}
-                          >
-                            {effPts.toFixed(1)}
-                          </div>
-                          <div className="text-[10px] uppercase text-slate-500">Proj Pts</div>
-                        </div>
+                      <div className="flex items-center gap-2 shrink-0">
                         <button
-                          title="Remove from Bench"
-                          onClick={() => handleRemoveFromBench(player.id)}
+                          type="button"
+                          disabled={isBenchFull}
+                          title={
+                            isBenchFull
+                              ? 'Bench is full — free a bench spot first'
+                              : 'Move player back to Bench'
+                          }
+                          onClick={() => handleMoveIRToBench(player)}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed text-slate-300 border border-slate-700 text-[11px] font-semibold transition"
+                        >
+                          <ArrowLeft className="w-3 h-3" /> To Bench
+                        </button>
+                        <button
+                          title="Remove from IR"
+                          onClick={() => handleRemoveFromIR(player.id)}
                           className="p-1 text-slate-500 hover:text-rose-400 transition"
                         >
                           <X className="w-4 h-4" />
                         </button>
                       </div>
                     </div>
-                  );
-                })
-            )}
+                  ))
+              )}
+            </div>
           </div>
         </div>
       </div>
